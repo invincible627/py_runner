@@ -1,0 +1,2 @@
+Temporary test file for the manual GitHub Actions bot workflow.
+This file is only for verifying that the workflow can create a bot-authored commit and pull request.
