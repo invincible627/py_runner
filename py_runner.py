@@ -1,25 +1,51 @@
-import time
-import aiosqlite
-import aiofiles
-import subprocess
-import os
-import sqlite3
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from datetime import datetime
-from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters, CallbackQueryHandler, Defaults
-from telegram.constants import ParseMode
-from telegram import Update, ReplyKeyboardMarkup, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters, CallbackQueryHandler
-import telegram.error
-from dotenv import load_dotenv
+"""Telegram bot for receiving and running Python code."""
+
 import asyncio
+import os
+import time
+from datetime import datetime
+
+import aiofiles
+import aiosqlite
+import telegram.error
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from dotenv import load_dotenv
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    Update,
+)
+from telegram.ext import (
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    Defaults,
+    MessageHandler,
+    filters,
+)
+# Load credentials and configuration from the local .env file.
 load_dotenv()
 telegram_bot_token = os.getenv("bot_token")
 administrator_id = int(os.getenv("admin_id"))
 database_connection = None
+# This denylist is a basic content filter, not a security sandbox.
 forbidden_commands_list = ["os.remove", "base64", "marshal", "pickle", "os.rmdir", "os.rename", "os.system", "os.chdir", "os.environ", "shutil.", "subprocess.", "popen", "call", "check_output", "getstatusoutput", "eval(", "exec(", "getattr", "setattr", "__builtins__", "__subclasses__", "__globals__", "socket.", "requests.", "urllib.", "http.client", "smtplib", "telnetlib", "multiprocessing", "threading", "fork", "itertools.cycle", "sys.modules", "sys.argv", "pathlib.", "eval"]
 user_contact_state = {}
+
+
 async def scan_file_security(target_file_path):
+    """Check a saved Python file for entries in the configured denylist.
+
+    Args:
+        target_file_path: Path to the Python file to inspect.
+
+    Returns:
+        True when a forbidden entry is found; otherwise, False.
+
+    Note:
+        This text scan is not a secure sandbox and cannot guarantee safe execution."""
     if not os.path.exists(target_file_path):
         return False
     async with aiofiles.open(target_file_path, "r", encoding='utf-8') as security_file:
@@ -30,7 +56,10 @@ async def scan_file_security(target_file_path):
             await log_event(administrator_id, f"security alert: forbidden command '{forbidden_word}' detected in {target_file_path}")
             return True
     return False
+
+
 async def send_daily_logs(context: ContextTypes.DEFAULT_TYPE):
+    """Send the bot's text log and SQLite database to the administrator."""
     global database_connection
     log_file_path = "master_log.txt"
     database_file_path = "bot_database.db"
@@ -45,7 +74,16 @@ async def send_daily_logs(context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_document(chat_id=administrator_id, document=database_file_path, caption=f"sqlite database sent at: {current_execution_time}")
         except Exception as e:
             await handle_system_error(None, context, e, "daily_logs_text")
+
+
 async def log_event(user_id, action_description, user_metadata=None, file_path=None):
+    """Write an event to the global log, user log, and database.
+
+    Args:
+        user_id: Identifier of the user associated with the event.
+        action_description: Human-readable description of the event.
+        user_metadata: Optional Telegram user object for the fingerprint.
+        file_path: Optional path whose size should be included in the log."""
     global database_connection
     current_time_string = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     user_fingerprint = "no-data"
@@ -66,14 +104,20 @@ async def log_event(user_id, action_description, user_metadata=None, file_path=N
             (str(user_id), user_fingerprint, action_description, current_time_string)
         )
         await database_connection.commit()
+
+
 async def check_banned_users(user_id):
+    """Return whether the supplied user ID appears in the ban list."""
     if not os.path.exists("banned_users.txt"):
         return False
     async with aiofiles.open("banned_users.txt", "r", encoding="utf-8") as banned_file:
         content = await banned_file.read()
         banned_list = content.splitlines()
     return str(user_id) in banned_list
+
+
 async def handle_system_error(update: Update, context: ContextTypes.DEFAULT_TYPE, error_exception, function_name):
+    """Log an unexpected error and notify the administrator and user."""
     current_user_id = "unknown"
     if update and update.effective_user:
         current_user_id = str(update.effective_user.id)
@@ -90,7 +134,13 @@ async def handle_system_error(update: Update, context: ContextTypes.DEFAULT_TYPE
             await log_event(current_user_id, f"bot sent to user: {information_user_error}")
         except:
             pass
+
+
 async def execute_python_code(user_identifier, update: Update, context: ContextTypes.DEFAULT_TYPE, user_metadata=None):
+    """Run the Python file associated with a user and send its results.
+
+    The current implementation runs the submitted file as a subprocess in the
+    bot process environment. The denylist scan is not an isolation boundary."""
     user_id_internal = str(user_identifier)
     await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
     await log_event(user_id_internal, "bot action: started typing (processing request)", user_metadata)
@@ -157,9 +207,13 @@ async def execute_python_code(user_identifier, update: Update, context: ContextT
     finally:
         if os.path.exists(target_file_path):
             os.remove(target_file_path)
+# Configure the Telegram application and its default message behavior.
 my_defaults = Defaults(parse_mode=None)
 bot_application = ApplicationBuilder().token(telegram_bot_token).defaults(my_defaults).connect_timeout(300).read_timeout(300).write_timeout(300).build()
+
+
 async def start_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Register a user and send the welcome message for /start."""
     user_id = str(update.message.from_user.id)
     user_metadata = update.message.from_user
     if await check_banned_users(user_id):
@@ -179,7 +233,10 @@ async def start_command_handler(update: Update, context: ContextTypes.DEFAULT_TY
     await log_event(user_id, "user started the bot", user_metadata)
     await update.message.reply_text(welcome_message_text, reply_markup=ReplyKeyboardMarkup([["/start", "/help"], ["/contact"]], resize_keyboard=True))
 bot_application.add_handler(CommandHandler("start", start_command_handler))
+
+
 async def send_all_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send an administrator-provided message to all registered users."""
     if update.message.from_user.id != administrator_id:
         return
     broadcast_message_text = " ".join(context.args)
@@ -213,7 +270,7 @@ async def send_all_command_handler(update: Update, context: ContextTypes.DEFAULT
     await update.message.reply_text(success_confirmation_text)
     await log_event(administrator_id, f"bot sent: {success_confirmation_text}")
 bot_application.add_handler(CommandHandler("sendall", send_all_command_handler))
-help_guide_message_text= """
+help_guide_message_text = """
 User Guide: How to use this Bot
 Introduction:
 This bot is a powerful Python code runner designed to help you test and execute scripts directly within Telegram in a safe environment.
@@ -260,7 +317,10 @@ Line 7: This line counts and prints how many books are in the list.
 Line 8: 'my_box' creates an actual Green box using our structure.
 Line 9: This line tells the box to show its color and book count.
 """
+
+
 async def help_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send the bot usage guide to a user."""
     user_id_help = str(update.message.from_user.id)
     user_metadata_help = update.message.from_user
     if await check_banned_users(user_id_help):
@@ -273,7 +333,10 @@ async def help_command_handler(update: Update, context: ContextTypes.DEFAULT_TYP
     await update.message.reply_text(help_guide_message_text)
     await log_event(user_id_help, f"bot sent: {help_guide_message_text}", user_metadata_help)
 bot_application.add_handler(CommandHandler("help", help_command_handler))
+
+
 async def handle_user_messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Process ordinary text messages and save submitted Python code."""
     user_id_message = str(update.message.from_user.id)
     user_metadata_message = update.message.from_user
     if await check_banned_users(user_id_message):
@@ -328,7 +391,10 @@ async def handle_user_messages(update: Update, context: ContextTypes.DEFAULT_TYP
     await context.bot.send_document(chat_id=update.effective_chat.id, document=python_file_name_save)
     await log_event(user_id_message, f"bot sent python file to user: {python_file_name_save}", user_metadata_message, python_file_name_save)
 bot_application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_user_messages))
+
+
 async def run_code_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Run the saved Python file in response to the /run command."""
     user_id_run = str(update.message.from_user.id)
     user_metadata_run = update.message.from_user
     if await check_banned_users(user_id_run):
@@ -339,7 +405,10 @@ async def run_code_command_handler(update: Update, context: ContextTypes.DEFAULT
         return
     await execute_python_code(user_id_run, update.message, user_metadata_run)
 bot_application.add_handler(CommandHandler("run", run_code_command_handler))
+
+
 async def ban_user_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Add a user ID to the ban list; administrators only."""
     if update.message.from_user.id != administrator_id:
         return
     if not context.args:
@@ -370,7 +439,10 @@ async def ban_user_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(success_ban_text)
     await log_event(administrator_id, admin_log_entry, update.message.from_user)
 bot_application.add_handler(CommandHandler("ban", ban_user_handler))
+
+
 async def unban_user_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Remove a user ID from the ban list; administrators only."""
     if update.message.from_user.id != administrator_id:
         return
     unbanned_user_id_target = " ".join(context.args)
@@ -400,7 +472,10 @@ async def unban_user_handler(update: Update, context: ContextTypes.DEFAULT_TYPE)
     except Exception as e:
         await update.message.reply_text(f"error in unban process: {e}")
 bot_application.add_handler(CommandHandler("unban", unban_user_handler))
+
+
 async def contact_admin_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Start the flow for sending a message to the administrator."""
     user_id_contact = str(update.message.from_user.id)
     user_metadata_contact = update.message.from_user
     if await check_banned_users(user_id_contact):
@@ -413,7 +488,10 @@ async def contact_admin_handler(update: Update, context: ContextTypes.DEFAULT_TY
     await update.message.reply_text(contact_prompt_text)
     await log_event(user_id_contact, "user initiated contact mode", user_metadata_contact)
 bot_application.add_handler(CommandHandler("contact", contact_admin_handler))
+
+
 async def reply_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send an administrator reply to a specified user."""
     if update.message.from_user.id != administrator_id:
         return
     if len(context.args) < 2:
@@ -435,7 +513,10 @@ async def reply_command_handler(update: Update, context: ContextTypes.DEFAULT_TY
         await update.message.reply_text(reply_fail_text)
         await log_event(administrator_id, f"bot sent: {reply_fail_text}", update.message.from_user)
 bot_application.add_handler(CommandHandler("reply", reply_command_handler))
+
+
 async def send_command_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send an administrator message to a specified user."""
     if update.message.from_user.id != administrator_id:
         return
     if len(context.args) < 2:
@@ -457,7 +538,10 @@ async def send_command_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text(send_fail_text)
         await log_event(administrator_id, f"bot sent: {send_fail_text}", update.message.from_user)
 bot_application.add_handler(CommandHandler("send", send_command_handler))
+
+
 async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle inline-button callbacks, including code execution."""
     query = update.callback_query
     await query.answer()
     if query.data == "run_code":
@@ -465,7 +549,10 @@ async def button_callback_handler(update: Update, context: ContextTypes.DEFAULT_
         await log_event(user_id, "user clicked run button", query.from_user)
         await execute_python_code(user_id, update, context, query.from_user)
 bot_application.add_handler(CallbackQueryHandler(button_callback_handler))
+
+
 async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Receive a document, inspect it, and offer it for execution."""
     user_id_doc = str(update.message.from_user.id)
     user_metadata_doc = update.message.from_user
     if await check_banned_users(user_id_doc):
@@ -507,7 +594,10 @@ async def handle_document_upload(update: Update, context: ContextTypes.DEFAULT_T
     except Exception as e:
         await handle_system_error(update, context, e, "handle_document_upload")
 bot_application.add_handler(MessageHandler(filters.Document.ALL, handle_document_upload))
+
+
 async def search_user_logs_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the most recent database log entries for a user."""
     if update.message.from_user.id != administrator_id:
         return
     if len(context.args) < 1:
@@ -537,7 +627,10 @@ async def search_user_logs_handler(update: Update, context: ContextTypes.DEFAULT
 bot_application.add_handler(CommandHandler("search", search_user_logs_handler))
 scheduler_instance = AsyncIOScheduler()
 scheduler_instance.add_job(send_daily_logs, 'cron', hour=0, minute=0, args=[bot_application])
+
+
 async def on_startup(application):
+    """Initialize persistent resources and start the daily log scheduler."""
     async with aiofiles.open("banned_users.txt", "a", encoding="utf-8") as banned_file_init:
         pass
     global database_connection
@@ -558,7 +651,10 @@ async def on_startup(application):
         except:
             pass
 bot_application.post_init = on_startup
+
+
 async def on_shutdown(application):
+    """Close the database connection during application shutdown."""
     global database_connection
     if database_connection:
         await log_event(administrator_id, "database is closing now (shutdown sequence)")
